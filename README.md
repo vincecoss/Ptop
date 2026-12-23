@@ -14,6 +14,18 @@ A btop-style terminal UI that shows which process listens on which port, with it
 ╰─┘tab focus└─┘⏎ zoom└─┘wrap on└─┘clear└────────────────────────────────────────────────────────────────────────┘13 lines└╯
 ```
 
+## Goal
+
+A development machine runs many servers at once: dev servers, databases in Docker, Homebrew services, and processes you forgot about.
+When a port is busy or a request goes to the wrong place, lazyport answers these questions on one screen:
+
+- **Who listens:** the process or Docker container behind each port.
+- **Where it runs:** its folder, its container, or the terminal that started it.
+- **What it prints:** its logs, found without knowing how it was started.
+- **What it costs:** its CPU, memory and network traffic.
+
+You can then probe the port, open it in a browser, or stop the process or container.
+
 ## Run it
 
 The flake only sees files that git tracks, so add them first: `git add -A`.
@@ -36,14 +48,36 @@ Options: `-i MS` sets the refresh interval (default 1000). `--once`, `--size WxH
   - Container traffic comes from the Docker Engine API, so it covers every network of the container.
 - **Ports**: every listening TCP socket (UDP with `u`). Each row has the port, bind address, process or container, PID, CPU, memory, established connections, bytes per second through the port, the service the port usually carries, and the folder the process runs in.
   - The dot color is the exposure: yellow for all interfaces, green for loopback only, blue for one interface.
-- **Details**: CPU, memory and traffic graphs, then the command line, working folder, parent, threads, open files and peers.
-  - For containers: image, status, compose project, port map, `docker stats` figures, restarts, networks and mounts.
-- **Logs**: the output of the selected listener, found in this order:
-  1. a Docker container: `docker logs -f`.
-  2. stdout or stderr redirected to a file (Homebrew services, launchd jobs): `tail -f` on that file.
-  3. a process running inside a tmux pane: a live mirror of that pane.
-  4. anything else: the macOS unified log (`log stream`) or `journalctl` on Linux.
-     A process that prints into a plain terminal window cannot be read from outside; the panel says so.
+- **Details**: the command line, working folder, user, parent, state, threads, open files, connections and peers.
+  - For containers: image, status, compose project, port map, restarts, networks, mounts and command.
+  - When the window is too short for the top row, the details pane shows the CPU, memory and traffic graphs.
+- **Logs**: the output of the selected port's process or container. See [Logs](#logs).
+
+## Logs
+
+lazyport finds the output of the selected process by itself. It tries these sources in order and uses the first that applies.
+
+| Source | When it applies | What you get |
+| --- | --- | --- |
+| Docker container | the port is published by a container | `docker logs -f`: the last 500 lines of stdout and stderr, then new lines live |
+| Log file | stdout or stderr goes to a regular file | the last 128 KiB of the file, then new lines live; stderr in red when it has its own file |
+| tmux pane | the process prints into a tmux pane | the pane's screen and last 1000 lines, refreshed every second, with colors |
+| Herdr terminal | the process was started from a Herdr terminal | the terminal's screen and last 1000 lines (`hc read`), refreshed every second, without colors |
+| macOS unified log | none of the above, on macOS | `log show` for the last 10 minutes, then `log stream` for the process |
+| journald | none of the above, on Linux | `journalctl -u UNIT` for a systemd service, else `journalctl _PID=PID` |
+
+Examples of log files: Homebrew services (`brew services`), launchd jobs with `StandardOutPath`, and `cmd > app.log &`.
+
+What lazyport cannot read:
+
+- **Another terminal window.** Output printed to a Terminal, iTerm or Ghostty tab outside tmux and Herdr cannot be read by other processes.
+  - Start the process inside tmux or a Herdr terminal instead.
+- **A pipe.** When a parent process reads the output, for example a process manager like `foreman`, only that parent sees it.
+  - Select the parent, if it prints to a terminal or a file.
+- **The unified log** has only `os_log` messages: it is often empty for dev servers and CLI tools.
+
+The logs pane says where stdout and stderr go when it falls back to the system log.
+The pane keeps the last 5000 lines. Use `f` to follow, `w` to wrap, `c` to clear, `Tab` to scroll and `Enter` to zoom.
 
 ## Keys
 

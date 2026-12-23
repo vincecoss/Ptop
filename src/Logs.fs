@@ -176,8 +176,8 @@ let tailFile (s: LogSession) (path: string) (kind: byte) =
     )
     |> ignore
 
-/// Mirrors a tmux pane by re-capturing it every second.
-let tmuxPane (s: LogSession) (tmux: string) (pane: string) (header: LogLine list) =
+/// Mirrors a terminal (a tmux pane, a Herdr terminal) by re-reading its screen and history every second.
+let mirror (s: LogSession) (file: string) (args: string list) (what: string) (header: LogLine list) =
     let ct = s.Token
 
     Task.Run(
@@ -186,7 +186,7 @@ let tmuxPane (s: LogSession) (tmux: string) (pane: string) (header: LogLine list
                 let mutable last = ""
 
                 while not ct.IsCancellationRequested do
-                    let! r = Exec.run 2000 tmux [ "capture-pane"; "-p"; "-e"; "-J"; "-t"; pane; "-S"; "-1000" ]
+                    let! r = Exec.run 2000 file args
 
                     match r with
                     | Some r when r.Code = 0 && r.Out <> last ->
@@ -198,7 +198,7 @@ let tmuxPane (s: LogSession) (tmux: string) (pane: string) (header: LogLine list
 
                         s.Buffer.Replace(Seq.append header lines)
                     | Some r when r.Code <> 0 ->
-                        s.Buffer.Note(sprintf "tmux pane %s is gone" pane)
+                        s.Buffer.Note(sprintf "%s is gone" what)
                         last <- "\u0000gone"
                     | _ -> ()
 

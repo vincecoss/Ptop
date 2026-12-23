@@ -4,6 +4,7 @@ open System
 open System.Collections.Concurrent
 open System.IO
 open System.Runtime.InteropServices
+open System.Text.Json
 open System.Threading
 open System.Threading.Tasks
 open LazyPort.Util
@@ -80,6 +81,95 @@ let private tmuxPaneFor (tty: string) : Task<(string * string * string) option> 
                         else
                             None)
             | _ -> return None
+        }
+
+let private ancestorsOf (pid: int) : Task<Set<int>> =
+    task {
+        let! r = Exec.run 3000 "/bin/ps" [ "-axo"; "pid=,ppid=" ]
+        let parent = Collections.Generic.Dictionary<int, int>()
+
+        match r with
+        | Some r when r.Code = 0 ->
+            for l in r.Out.Split '\n' do
+                match words l with
+                | [| p; pp |] ->
+                    match tryInt p, tryInt pp with
+                    | Some p, Some pp -> parent[p] <- pp
+                    | _ -> ()
+                | _ -> ()
+        | _ -> ()
+
+        let mutable up = Set.singleton pid
+        let mutable cur = pid
+
+        while parent.ContainsKey cur && parent[cur] > 1 && not (up.Contains parent[cur]) do
+            cur <- parent[cur]
+            up <- up.Add cur
+
+        return up
+    }
+
+let private herdrShells = ConcurrentDictionary<string, int>()
+
+let private herdrShellPid (hc: string) (address: string) : Task<int option> =
+    task {
+        match herdrShells.TryGetValue address with
+        | true, p -> return Some p
+        | _ ->
+            let! r = Exec.run 2000 hc [ "get"; address; "--json" ]
+
+            match r with
+            | Some r when r.Code = 0 ->
+                try
+                    use doc = JsonDocument.Parse r.Out
+
+                    match doc.RootElement.TryGetProperty "pid" with
+                    | true, v when v.ValueKind = JsonValueKind.Number ->
+                        herdrShells[address] <- v.GetInt32()
+                        return Some(v.GetInt32())
+                    | _ -> return None
+                with _ ->
+                    return None
+            | _ -> return None
+    }
+
+/// The Herdr terminal whose shell started this process: its address and its "space / tab" name.
+let private herdrTerminalFor (pid: int) : Task<(string * string * string) option> =
+    match Exec.which "hc" with
+    | None -> Task.FromResult None
+    | Some hc ->
+        task {
+            let! ls = Exec.run 2000 hc [ "ls"; "--json" ]
+
+            let terminals =
+                match ls with
+                | Some r when r.Code = 0 ->
+                    try
+                        use doc = JsonDocument.Parse r.Out
+
+                        [ for t in doc.RootElement.GetProperty("terminals").EnumerateArray() do
+                              match t.TryGetProperty "address", t.TryGetProperty "where" with
+                              | (true, a), (true, w) -> yield a.GetString(), w.GetString()
+                              | (true, a), _ -> yield a.GetString(), a.GetString()
+                              | _ -> () ]
+                    with _ ->
+                        []
+                | _ -> []
+
+            if terminals.IsEmpty then
+                return None
+            else
+                let! up = ancestorsOf pid
+                let found = ref None
+
+                for (address, where) in terminals do
+                    if found.Value.IsNone then
+                        let! shell = herdrShellPid hc address
+
+                        if shell |> Option.exists up.Contains then
+                            found.Value <- Some(hc, address, where)
+
+                return found.Value
         }
 
 let private systemLog (session: LogSession) (pid: int) =
@@ -169,15 +259,31 @@ let private startLogs (ctx: Ctx) (l: Listener) : LogSession =
                         | Some t -> tmuxPaneFor t.Name
                         | None -> Task.FromResult None
 
-                    match pane, tty with
-                    | Some(tmux, paneId, label), Some t ->
+                    let! herdr =
+                        match pane, tty with
+                        | None, Some _ -> herdrTerminalFor l.Pid
+                        | _ -> Task.FromResult None
+
+                    match pane, herdr, tty with
+                    | Some(tmux, paneId, label), _, Some t ->
                         session.Source <- sprintf "tmux pane %s" label
 
-                        tmuxPane
+                        mirror
                             session
                             tmux
-                            paneId
+                            [ "capture-pane"; "-p"; "-e"; "-J"; "-t"; paneId; "-S"; "-1000" ]
+                            (sprintf "tmux pane %s" label)
                             [ { Text = sprintf "mirroring tmux pane %s (%s)" label t.Name
+                                Kind = Kind.Note } ]
+                    | None, Some(hc, address, where), Some t ->
+                        session.Source <- sprintf "hc read %s" address
+
+                        mirror
+                            session
+                            hc
+                            [ "read"; address; "--lines"; "1000" ]
+                            (sprintf "Herdr terminal %s" where)
+                            [ { Text = sprintf "mirroring Herdr terminal %s · %s (%s)" where address t.Name
                                 Kind = Kind.Note } ]
                     | _ ->
                         note (sprintf "stdout → %s" (describeFd ex.Stdout))
@@ -191,7 +297,7 @@ let private startLogs (ctx: Ctx) (l: Listener) : LogSession =
                                 sprintf "It prints into the terminal on %s, which other processes cannot read." t.Name
                             )
 
-                            note "Start it inside tmux and lazyport mirrors that pane here."
+                            note "Start it inside tmux or a Herdr terminal and lazyport mirrors it here."
                         | None -> ()
 
                         do! systemLog session l.Pid

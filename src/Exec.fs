@@ -17,7 +17,8 @@ let private extraDirs =
       "/Applications/Docker.app/Contents/Resources/bin"
       Path.Combine(Util.homeDir, ".orbstack/bin")
       Path.Combine(Util.homeDir, ".docker/bin")
-      Path.Combine(Util.homeDir, ".rd/bin") ]
+      Path.Combine(Util.homeDir, ".rd/bin")
+      Path.Combine(Util.homeDir, ".local/bin") ]
 
 let which (name: string) : string option =
     let path =
