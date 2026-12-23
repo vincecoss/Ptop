@@ -13,6 +13,7 @@ usage: ptop [options]
       --size WxH      frame size for --once (default 160x48)
       --select PORT   port to select for --once
       --plain         no colors in --once output
+      --info          show the selected port's info popup in --once
   -h, --help          show this help
   -v, --version       show the version
 
@@ -26,6 +27,7 @@ let main argv =
     let mutable width, height = 160, 48
     let mutable select = None
     let mutable plain = false
+    let mutable info = false
     let mutable exitCode = None
     let mutable i = 0
 
@@ -63,6 +65,7 @@ let main argv =
             | Some p -> select <- Some p
             | None -> exitCode <- Some 2
         | "--plain" -> plain <- true
+        | "--info" -> info <- true
         | other ->
             eprintfn "ptop: unknown option %s (see --help)" other
             exitCode <- Some 2
@@ -75,7 +78,7 @@ let main argv =
         eprintfn "Ptop runs on macOS and Linux."
         1
     | None when once ->
-        App.once interval width height (not plain) select
+        App.once interval width height (not plain) select info
         0
     | None when Console.IsInputRedirected || Console.IsOutputRedirected ->
         eprintfn "Ptop needs an interactive terminal (or use --once)."

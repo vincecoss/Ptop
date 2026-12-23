@@ -39,7 +39,7 @@ dotnet run --project src -- --once # print one frame and exit (for scripts and c
 
 With direnv, `direnv allow` loads the dev shell from `.envrc`.
 
-Options: `-i MS` sets the refresh interval (default 1000). `--once`, `--size WxH`, `--select PORT` and `--plain` control the single-frame mode.
+Options: `-i MS` sets the refresh interval (default 1000). `--once`, `--size WxH`, `--select PORT`, `--plain` and `--info` control the single-frame mode.
 
 ## What it shows
 
@@ -47,11 +47,39 @@ Options: `-i MS` sets the refresh interval (default 1000). `--once`, `--size WxH
   - Process traffic adds up all its TCP sockets (UDP too with `u`), counted since Ptop started.
   - Container traffic comes from the Docker Engine API, so it covers every network of the container.
 - **Ports**: every listening TCP socket (UDP with `u`). Each row has the port, bind address, process or container, PID, CPU, memory, established connections, bytes per second through the port, the service the port usually carries, and the folder the process runs in.
-  - The dot color is the exposure: yellow for all interfaces, green for loopback only, blue for one interface.
+  - The dot is colored by who can reach the port:
+    - green: this machine only (loopback).
+    - orange: other machines on its networks, if the macOS firewall lets the app accept connections, or a tailnet through Tailscale Serve.
+    - red: anyone with a route to it. That is the internet through a tunnel or a public IPv4 address, or every network the Mac is on while the macOS firewall is off.
+  - On Linux, Ptop cannot read the firewall without root, so ports that are not loopback stay orange unless a tunnel or a public address makes them red.
+  - `↗` replaces the dot when a tunnel forwards to the port. See [Tunnels](#tunnels).
 - **Details**: the command line, working folder, user, parent, state, threads, open files, connections and peers.
   - For containers: image, status, compose project, port map, restarts, networks, mounts and command.
   - When the window is too short for the top row, the details pane shows the CPU, memory and traffic graphs.
 - **Logs**: the output of the selected port's process or container. See [Logs](#logs).
+- **Info popup** (`Space`): the selected row in a window of its own, with two tabs.
+  - `table`: every column of the ports table without truncation, with CPU, memory and traffic sparklines, then the fields no column shows (reach, address family, executable path, uptime).
+  - `details`: everything the details pane shows, without its line limits.
+
+## Tunnels
+
+A port bound to `127.0.0.1` can still be public: a tunnel client connects out to a server and forwards traffic back to the port.
+Ptop finds these clients every 3 seconds and marks the ports they forward to.
+
+| Tool | How Ptop finds the tunnel | Public URL |
+| --- | --- | --- |
+| ngrok | the agent API on its own port, usually `127.0.0.1:4040/api/tunnels` | yes |
+| cloudflared | `--url` for quick tunnels, else the ingress rules of its config file | yes, from `/quicktunnel` or the config file |
+| Tailscale Serve and Funnel | `tailscale serve status --json` | yes; Serve reaches the tailnet only (orange) |
+| ssh | each `-R` remote forward on the command line | the SSH server and remote port |
+| localtunnel, bore | `--port`, `--to`, `--subdomain` on the command line | when the command line gives it |
+| zrok, devtunnel, tunnelmole | the target port on the command line | no |
+
+Limits:
+
+- cloudflared tunnels run with `--token` keep their ingress rules at Cloudflare, so Ptop cannot see their target port.
+- `RemoteForward` lines in `~/.ssh/config` are not read: only `-R` on the command line.
+- A global IPv6 address does not make a port red: home routers usually drop unsolicited inbound IPv6.
 
 ## Logs
 
@@ -86,6 +114,7 @@ The pane keeps the last 5000 lines. Use `f` to follow, `w` to wrap, `c` to clear
 | `↑ ↓` `j k` | move, or scroll the logs when they have focus |
 | `PgUp PgDn` `Home End` `g G` | page, first, last |
 | `Tab` | switch focus between ports and logs |
+| `Space` | info popup: `[` `]` switch tabs, `↑` `↓` change row, `j` `k` `PgUp` `PgDn` scroll, `p` `o` `x` `X` `R` act on the row |
 | `Enter` `l` | zoom the logs |
 | `/` | filter by port, process, user, folder or container |
 | `s` `S` | cycle the sort column, reverse it |
@@ -108,6 +137,9 @@ The pane keeps the last 5000 lines. Use `f` to follow, `w` to wrap, `c` to clear
 | Processes | `ps`, `lsof` | `/proc` |
 | Containers | `docker ps`, `docker stats`, `docker inspect` | same |
 | Container traffic | Docker Engine API on the context's Unix socket | same |
+| Tunnels | `ps -axww`, the ngrok and cloudflared local APIs, `tailscale serve status` | `/proc/*/cmdline`, same APIs |
+| Public addresses | interface addresses from .NET | same |
+| Firewall | `socketfilterfw --getglobalstate` | not read |
 
 On Linux, the process behind a socket owned by another user stays hidden unless Ptop runs with `sudo`.
 

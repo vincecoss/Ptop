@@ -23,6 +23,7 @@
     <Compile Include="Sockets.fs" />
     <Compile Include="Processes.fs" />
     <Compile Include="Docker.fs" />
+    <Compile Include="Tunnels.fs" />
     <Compile Include="Logs.fs" />
     <Compile Include="Collector.fs" />
     <Compile Include="Probe.fs" />

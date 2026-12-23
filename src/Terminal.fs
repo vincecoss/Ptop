@@ -185,6 +185,15 @@ type Screen(trueColor: bool) =
 
             at[i] <- a
 
+    /// Fades every cell drawn so far toward black by `t`, so an overlay drawn next stands out.
+    member _.Dim(t: float) =
+        for i in 0 .. ch.Length - 1 do
+            if fg[i] >= 0 then
+                fg[i] <- mix fg[i] 0 t
+
+            if bg[i] >= 0 then
+                bg[i] <- mix bg[i] 0 t
+
     member _.Fill(x: int, y: int, fw: int, fh: int, b: int) =
         for yy in max 0 y .. min (h - 1) (y + fh - 1) do
             for xx in max 0 x .. min (w - 1) (x + fw - 1) do

@@ -37,6 +37,7 @@ type Focus =
 type Overlay =
     | NoOverlay
     | Help
+    | Info
     | Confirm of question: string * action: (unit -> unit)
 
 type Flash =
@@ -60,6 +61,10 @@ type UiState() =
     member val LogWrap = true with get, set
     member val ZoomLogs = false with get, set
     member val Overlay = NoOverlay with get, set
+    /// Where a confirmation returns once answered.
+    member val Behind = NoOverlay with get, set
+    member val InfoScroll = 0 with get, set
+    member val InfoTab = 0 with get, set
     member val Flash: Flash option = None with get, set
     member val Visible: Listener[] = [||] with get, set
     member val Extra: (int * Processes.PExtra) option = None with get, set
@@ -72,6 +77,10 @@ type UiState() =
             Some this.Visible[this.Selected]
         else
             None
+
+    member this.Ask(question: string, action: unit -> unit) =
+        this.Behind <- this.Overlay
+        this.Overlay <- Confirm(question, action)
 
     member this.Say(text: string, ?isError: bool) =
         this.Flash <-
@@ -98,6 +107,8 @@ let computeVisible (ui: UiState) (snap: Snapshot) =
                           l.Service
                           string l.Pid
                           String.Join(" ", l.Addrs)
+                          (if l.Tunnels.IsEmpty then "" else "tunnel")
+                          String.Join(" ", l.Tunnels |> List.map (fun t -> t.Tool + " " + t.Url))
                           (match l.Container with
                            | Some c -> c.Name + " " + c.Image + " docker"
                            | None -> "") ]

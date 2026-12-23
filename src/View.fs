@@ -401,9 +401,9 @@ let private sortCol =
 
 let private exposureColor =
     function
-    | Public -> Theme.exPublic
     | Local -> Theme.exLocal
-    | Lan -> Theme.exLan
+    | Network -> Theme.exNetwork
+    | Open -> Theme.exOpen
 
 let private drawCell (s: Screen) cx ry (c: Col) (l: Listener) (sel: bool) (coll: Collector) (docker: DockerWatcher) =
     let maxX = cx + c.W
@@ -414,7 +414,7 @@ let private drawCell (s: Screen) cx ry (c: Col) (l: Listener) (sel: bool) (coll:
 
     match c.Id with
     | "port" ->
-        s.Set(cx, ry, int '●', exposureColor l.Exposure, KeepBg, Attr.Plain)
+        s.Set(cx, ry, int (if l.Tunnels.IsEmpty then '●' else '↗'), exposureColor l.Exposure, KeepBg, Attr.Plain)
         txt s (cx + 2) ry maxX (string l.Port) (if sel then Theme.selFg else Theme.title) Attr.Bold
     | "proto" -> put (protoName l.Proto) Theme.graphText
     | "addr" ->
@@ -624,6 +624,250 @@ let private wrapText (width: int) (text: string) =
           if rest <> "" then
               yield rest ]
 
+type private Show =
+    | Always
+    | WithGraphs
+    | InfoOnly
+
+/// One line of the details pane and the info popup. Lines caps its wrapped height in the pane only.
+type private Fact =
+    { Key: string
+      Value: string
+      Color: int
+      Lines: int
+      Show: Show }
+
+let private bindText (addrs: string list) =
+    if addrs |> List.exists isWild then "all interfaces"
+    elif addrs |> List.forall isLoop then "loopback only"
+    else "one interface"
+
+let private reachText (snap: Snapshot) (l: Listener) =
+    let tools =
+        l.Tunnels |> List.map (fun t -> t.Tool) |> List.distinct |> String.concat ", "
+
+    match l.Exposure with
+    | Open when l.Tunnels |> List.exists (fun t -> t.Internet) -> "internet via " + tools
+    | Open when onPublicAddr snap.PublicAddrs l.Addrs ->
+        l.Addrs
+        |> List.tryFind snap.PublicAddrs.Contains
+        |> Option.orElse (Seq.tryHead snap.PublicAddrs)
+        |> Option.map (sprintf "internet: public address %s")
+        |> Option.defaultValue "internet"
+    | Open -> "your networks: the macOS firewall is off"
+    | Network when l.Tunnels.IsEmpty && snap.Firewall = Some true -> "local network, if the firewall allows the app"
+    | Network when l.Tunnels.IsEmpty -> "local network"
+    | Network when l.Addrs |> List.forall isLoop -> "tailnet via " + tools
+    | Network -> "local network, tailnet via " + tools
+    | Local -> "this machine only"
+
+let private tunnelColor (t: Tunnels.Tunnel) =
+    if t.Internet then Theme.exOpen else Theme.exNetwork
+
+let private facts (ui: UiState) (snap: Snapshot) (docker: DockerWatcher) (l: Listener) : Fact list =
+    let fact show lines key value color =
+        { Key = key
+          Value = value
+          Color = color
+          Lines = lines
+          Show = show }
+
+    let one = fact Always 1
+    let wrap lines = fact Always lines
+    let graphs = fact WithGraphs 1
+    let info = fact InfoOnly 1
+
+    let extra =
+        match ui.Extra with
+        | Some(pid, ex) when pid = l.Pid -> Some ex
+        | _ -> None
+
+    [ wrap
+          2
+          "listen"
+          (sprintf
+              "%s %s · %s"
+              (protoName l.Proto)
+              (String.Join(" ", l.Addrs |> List.map (fun a -> fmtAddr a l.Port)))
+              (bindText l.Addrs))
+          (exposureColor (exposureOf snap.PublicAddrs snap.Firewall [] l.Addrs))
+      one "reach" (reachText snap l) (exposureColor l.Exposure)
+
+      for t in l.Tunnels do
+          wrap
+              2
+              "tunnel"
+              (sprintf "%s %s" t.Tool (if t.Url = "" then "(public URL not reported)" else t.Url))
+              (tunnelColor t)
+
+          if t.Pid > 0 then
+              info "tunnel pid" (string t.Pid) Theme.fg
+
+      if l.Pid > 0 then
+          for t in snap.Tunnels |> List.filter (fun t -> t.Pid = l.Pid) do
+              wrap 2 "forwards" (sprintf "%s → :%d" (if t.Url = "" then t.Tool else t.Url) t.Port) (tunnelColor t)
+
+      one "service" l.Service Theme.fg
+
+      match l.Container with
+      | Some c ->
+          let ins =
+              match ui.Inspect with
+              | Some(id, i) when id = c.Id -> Some i
+              | _ -> None
+
+          one "container" (sprintf "%s  %s" c.Name c.Short) Theme.docker
+          one "image" c.Image Theme.fg
+
+          let health =
+              ins
+              |> Option.map (fun i -> i.Health)
+              |> Option.filter (fun h -> h <> "")
+              |> Option.defaultValue ""
+
+          one
+              "status"
+              c.Status
+              (if c.State <> "running" || health = "unhealthy" then
+                   Theme.err
+               else
+                   Theme.ok)
+
+          let proj = c.Label "com.docker.compose.project"
+
+          if proj <> "" then
+              one "compose" (sprintf "%s / %s" proj (c.Label "com.docker.compose.service")) Theme.fg
+
+          let ports =
+              c.Ports
+              |> List.distinctBy (fun p -> p.HostPort, p.CPort, p.Proto)
+              |> List.map (fun p -> sprintf "%d→%d/%s" p.HostPort p.CPort (protoName p.Proto))
+
+          wrap 2 "ports" (String.Join("  ", ports)) Theme.fg
+
+          match docker.Stats c.Short with
+          | Some st ->
+              graphs "cpu" (sprintf "%.2f%%" st.Cpu) (Theme.at Theme.procGrad (st.Cpu / 100.0))
+
+              graphs
+                  "memory"
+                  (sprintf "%s / %s (%.1f%%)" (fmtBytes st.MemUsed) (fmtBytes st.MemLimit) st.MemPct)
+                  Theme.fg
+
+              graphs "net i/o" (sprintf "▼ %s  ▲ %s" (fmtBytes st.NetRx) (fmtBytes st.NetTx)) Theme.fg
+              graphs "block i/o" (sprintf "read %s  write %s" (fmtBytes st.BlockR) (fmtBytes st.BlockW)) Theme.fg
+              graphs "pids" (string st.Pids) Theme.fg
+          | None -> graphs "stats" "waiting for docker stats…" Theme.graphText
+
+          match ins with
+          | Some i ->
+              one
+                  "restarts"
+                  (sprintf "%d · policy %s" i.RestartCount (if i.RestartPolicy = "" then "no" else i.RestartPolicy))
+                  Theme.fg
+
+              wrap
+                  2
+                  "networks"
+                  (String.Join(
+                      "  ",
+                      i.Networks
+                      |> List.map (fun (n, ip) -> if ip = "" then n else sprintf "%s %s" n ip)
+                  ))
+                  Theme.fg
+
+              wrap 2 "mounts" (String.Join("  ", i.Mounts)) Theme.fg
+              wrap 2 "cmd" i.Cmd Theme.fg
+          | None -> ()
+
+          if l.Pid > 0 then
+              one "via" (sprintf "%s (pid %d)" l.Name l.Pid) Theme.graphText
+      | None ->
+          if l.Pid > 0 then
+              info "process" (sprintf "%s · pid %d" l.Name l.Pid) Theme.title
+
+          wrap 3 "command" (if l.Cmd <> "" then l.Cmd else l.Exe) Theme.fg
+
+          one
+              "cwd"
+              (shortenHome (
+                  extra
+                  |> Option.map (fun e -> e.Cwd)
+                  |> Option.filter ((<>) "")
+                  |> Option.defaultValue l.Cwd
+              ))
+              Theme.fg
+
+          one "user" l.User Theme.fg
+
+          match snap.Procs.TryFind l.Pid with
+          | Some p ->
+              let parent =
+                  match snap.Procs.TryFind p.PPid with
+                  | Some pp -> sprintf "%d %s" p.PPid (IO.Path.GetFileName pp.Comm)
+                  | None -> string p.PPid
+
+              one "parent" parent Theme.fg
+
+              let threads =
+                  extra
+                  |> Option.bind (fun e -> e.Threads)
+                  |> Option.map (sprintf " · threads %d")
+                  |> Option.defaultValue ""
+
+              let fds =
+                  extra
+                  |> Option.bind (fun e -> e.Fds)
+                  |> Option.map (sprintf " · fds %d")
+                  |> Option.defaultValue ""
+
+              one "state" (p.State + threads + fds) Theme.fg
+              info "cpu" (sprintf "%.1f%%" l.Cpu) (Theme.at Theme.procGrad (l.Cpu / 100.0))
+
+              let ram = ramBytes.Force()
+
+              let memPct =
+                  if ram > 0.0 then
+                      sprintf " (%.1f%% of RAM)" (float p.RssKb * 1024.0 / ram * 100.0)
+                  else
+                      ""
+
+              graphs "memory" (fmtBytes (float p.RssKb * 1024.0) + " resident" + memPct) Theme.fg
+          | None -> one "process" "not visible to this user (try sudo)" Theme.err
+
+      one "conns" (sprintf "%d established" l.Conns) (if l.Conns > 0 then Theme.title else Theme.graphText)
+      wrap 2 "peers" (String.Join("  ", l.Peers)) Theme.fg
+
+      if l.HasBytes then
+          one
+              "traffic"
+              (sprintf "▼ %s  ▲ %s on this port" (fmtBytes (float l.RxTotal)) (fmtBytes (float l.TxTotal)))
+              Theme.fg
+
+          info "rate" (sprintf "▼ %s/s  ▲ %s/s" (fmtRate l.RxRate) (fmtRate l.TxRate)) Theme.fg
+
+      one "workers" (String.Join(" ", l.Workers |> List.truncate 8 |> List.map string)) Theme.fg
+
+      match ui.Logs with
+      | Some ls when ls.Key = l.Key -> one "logs" ls.Source Theme.graphText
+      | _ -> ()
+
+      match ui.Probes.TryFind l.Key with
+      | Some p ->
+          wrap
+              2
+              "probe"
+              p
+              (if p.StartsWith "HTTP/" || p.StartsWith "greeting" || p.StartsWith "TLS" then
+                   Theme.ok
+               else
+                   Theme.fg)
+      | None when l.Proto = Tcp -> one "probe" "press p to probe" Theme.inactive
+      | None -> ()
+
+      if l.Uptime > 0.0 then
+          info "uptime" (fmtSecs l.Uptime) Theme.fg ]
+
 let private drawDetails
     (s: Screen)
     x
@@ -726,203 +970,23 @@ let private drawDetails
         let vx = ix + 10
         let vw = iw - 10
 
-        let kv (k: string) (v: string) (color: int) =
-            if row.Value < bottom && v <> "" then
-                txt s ix row.Value vx k Theme.graphText Attr.Plain
-                txt s vx row.Value (ix + iw) v color Attr.Plain
-                row.Value <- row.Value + 1
+        for f in facts ui snap docker l do
+            if f.Value <> "" && (f.Show = Always || f.Show = WithGraphs && graphs) then
+                let lines = wrapText vw f.Value
 
-        let kvWrap (k: string) (v: string) (color: int) (maxLines: int) =
-            let lines = wrapText vw v
+                lines
+                |> List.truncate f.Lines
+                |> List.iteri (fun i line ->
+                    if row.Value < bottom then
+                        let shown =
+                            if i = f.Lines - 1 && lines.Length > f.Lines then
+                                trunc vw (line + "…")
+                            else
+                                line
 
-            lines
-            |> List.truncate maxLines
-            |> List.iteri (fun i line ->
-                let shown =
-                    if i = maxLines - 1 && lines.Length > maxLines then
-                        trunc vw (line + "…")
-                    else
-                        line
-
-                kv (if i = 0 then k else "") shown color)
-
-        let exposureText =
-            match l.Exposure with
-            | Public -> "all interfaces"
-            | Local -> "loopback only"
-            | Lan -> "one interface"
-
-        kvWrap
-            "listen"
-            (sprintf
-                "%s %s · %s"
-                (protoName l.Proto)
-                (String.Join(" ", l.Addrs |> List.map (fun a -> fmtAddr a l.Port)))
-                exposureText)
-            (exposureColor l.Exposure)
-            2
-
-        kv "service" l.Service Theme.fg
-
-        let extra =
-            match ui.Extra with
-            | Some(pid, ex) when pid = l.Pid -> Some ex
-            | _ -> None
-
-        match l.Container with
-        | Some c ->
-            let st = docker.Stats c.Short
-
-            let ins =
-                match ui.Inspect with
-                | Some(id, i) when id = c.Id -> Some i
-                | _ -> None
-
-            kv "container" (sprintf "%s  %s" c.Name c.Short) Theme.docker
-            kv "image" c.Image Theme.fg
-
-            let health =
-                ins
-                |> Option.map (fun i -> i.Health)
-                |> Option.filter (fun h -> h <> "")
-                |> Option.defaultValue ""
-
-            kv
-                "status"
-                c.Status
-                (if c.State = "running" then
-                     (if health = "unhealthy" then Theme.err else Theme.ok)
-                 else
-                     Theme.err)
-
-            let proj = c.Label "com.docker.compose.project"
-
-            if proj <> "" then
-                kv "compose" (sprintf "%s / %s" proj (c.Label "com.docker.compose.service")) Theme.fg
-
-            let ports =
-                c.Ports
-                |> List.distinctBy (fun p -> p.HostPort, p.CPort, p.Proto)
-                |> List.map (fun p -> sprintf "%d→%d/%s" p.HostPort p.CPort (protoName p.Proto))
-
-            kvWrap "ports" (String.Join("  ", ports)) Theme.fg 2
-
-            match st with
-            | Some st when graphs ->
-                kv "cpu" (sprintf "%.2f%%" st.Cpu) (Theme.at Theme.procGrad (st.Cpu / 100.0))
-                kv "memory" (sprintf "%s / %s (%.1f%%)" (fmtBytes st.MemUsed) (fmtBytes st.MemLimit) st.MemPct) Theme.fg
-                kv "net i/o" (sprintf "▼ %s  ▲ %s" (fmtBytes st.NetRx) (fmtBytes st.NetTx)) Theme.fg
-                kv "block i/o" (sprintf "read %s  write %s" (fmtBytes st.BlockR) (fmtBytes st.BlockW)) Theme.fg
-                kv "pids" (string st.Pids) Theme.fg
-            | None when graphs -> kv "stats" "waiting for docker stats…" Theme.graphText
-            | _ -> ()
-
-            match ins with
-            | Some i ->
-                kv
-                    "restarts"
-                    (sprintf "%d · policy %s" i.RestartCount (if i.RestartPolicy = "" then "no" else i.RestartPolicy))
-                    Theme.fg
-
-                if i.Networks <> [] then
-                    kvWrap
-                        "networks"
-                        (String.Join(
-                            "  ",
-                            i.Networks
-                            |> List.map (fun (n, ip) -> if ip = "" then n else sprintf "%s %s" n ip)
-                        ))
-                        Theme.fg
-                        2
-
-                if i.Mounts <> [] then
-                    kvWrap "mounts" (String.Join("  ", i.Mounts)) Theme.fg 2
-
-                kvWrap "cmd" i.Cmd Theme.fg 2
-            | None -> ()
-
-            if l.Pid > 0 then
-                kv "via" (sprintf "%s (pid %d)" l.Name l.Pid) Theme.graphText
-        | None ->
-            kvWrap "command" (if l.Cmd <> "" then l.Cmd else l.Exe) Theme.fg 3
-
-            kv
-                "cwd"
-                (shortenHome (
-                    extra
-                    |> Option.map (fun e -> e.Cwd)
-                    |> Option.filter ((<>) "")
-                    |> Option.defaultValue l.Cwd
-                ))
-                Theme.fg
-
-            kv "user" l.User Theme.fg
-
-            match snap.Procs.TryFind l.Pid with
-            | Some p ->
-                let parent =
-                    match snap.Procs.TryFind p.PPid with
-                    | Some pp -> sprintf "%d %s" p.PPid (IO.Path.GetFileName pp.Comm)
-                    | None -> string p.PPid
-
-                kv "parent" parent Theme.fg
-
-                let threads =
-                    extra
-                    |> Option.bind (fun e -> e.Threads)
-                    |> Option.map (sprintf " · threads %d")
-                    |> Option.defaultValue ""
-
-                let fds =
-                    extra
-                    |> Option.bind (fun e -> e.Fds)
-                    |> Option.map (sprintf " · fds %d")
-                    |> Option.defaultValue ""
-
-                kv "state" (p.State + threads + fds) Theme.fg
-
-                if graphs then
-                    let ram = ramBytes.Force()
-
-                    let memPct =
-                        if ram > 0.0 then
-                            sprintf " (%.1f%% of RAM)" (float p.RssKb * 1024.0 / ram * 100.0)
-                        else
-                            ""
-
-                    kv "memory" (fmtBytes (float p.RssKb * 1024.0) + " resident" + memPct) Theme.fg
-            | None -> kv "process" "not visible to this user (try sudo)" Theme.err
-
-        kv "conns" (sprintf "%d established" l.Conns) (if l.Conns > 0 then Theme.title else Theme.graphText)
-
-        if not l.Peers.IsEmpty then
-            kvWrap "peers" (String.Join("  ", l.Peers)) Theme.fg 2
-
-        if l.HasBytes then
-            kv
-                "traffic"
-                (sprintf "▼ %s  ▲ %s on this port" (fmtBytes (float l.RxTotal)) (fmtBytes (float l.TxTotal)))
-                Theme.fg
-
-        if not l.Workers.IsEmpty then
-            kv "workers" (String.Join(" ", l.Workers |> List.truncate 8 |> List.map string)) Theme.fg
-
-        ui.Logs
-        |> Option.filter (fun ls -> ls.Key = l.Key && ls.Source <> "")
-        |> Option.iter (fun ls -> kv "logs" ls.Source Theme.graphText)
-
-        match ui.Probes.TryFind l.Key with
-        | Some p ->
-            kvWrap
-                "probe"
-                p
-                (if p.StartsWith "HTTP/" || p.StartsWith "greeting" || p.StartsWith "TLS" then
-                     Theme.ok
-                 else
-                     Theme.fg)
-                2
-        | None when l.Proto = Tcp -> kv "probe" "press p to probe" Theme.inactive
-        | None -> ()
+                        txt s ix row.Value vx (if i = 0 then f.Key else "") Theme.graphText Attr.Plain
+                        txt s vx row.Value (ix + iw) shown f.Color Attr.Plain
+                        row.Value <- row.Value + 1)
 
 let private drawLogs (s: Screen) x y w h (ui: UiState) =
     let focused = ui.Focus = FocusLogs || ui.ZoomLogs
@@ -1035,6 +1099,7 @@ let private helpLines =
       "PgUp PgDn", "page up / down"
       "Home End  g G", "first / last"
       "Tab", "switch focus between ports and logs"
+      "Space", "popup: every table column uncut, and the details"
       "Enter  l", "zoom the logs to full screen"
       "/", "filter by port, process, user, folder, container"
       "Esc", "clear the filter, leave zoom"
@@ -1055,7 +1120,8 @@ let private overlayBox (s: Screen) (w: int) (h: int) (color: int) =
     let h = min h (s.Height - 2)
     let x = (s.Width - w) / 2
     let y = (s.Height - h) / 2
-    s.Fill(x, y, w, h, NoColor)
+    s.Dim 0.55
+    s.Fill(x, y, w, h, Theme.popupBg)
     box s x y w h color
     x, y, w, h
 
@@ -1083,6 +1149,234 @@ let private drawHelp (s: Screen) (intervalMs: int) =
         if ry < y + h - 1 then
             txt s (x + 3) ry (x + 18) k Theme.hi Attr.Bold
             txt s (x + 18) ry (x + w - 2) d Theme.fg Attr.Plain)
+
+/// A sparkline drawn after a popup value. Top gives, from the samples shown, the value drawn at full height.
+type private Trend =
+    { Hist: History
+      Top: float[] -> float
+      Grad: int[] }
+
+type private InfoRow =
+    { Key: string
+      Text: string
+      Color: int
+      Trend: Trend option }
+
+let private infoTabs = [| "table"; "details" |]
+
+/// Every column of the ports table for one row, uncut, then the listener fields no column shows.
+let private columnRows (ui: UiState) (snap: Snapshot) (coll: Collector) (docker: DockerWatcher) (l: Listener) =
+    let row key text color trend =
+        { Key = key
+          Text = (if text = "" then "-" else text)
+          Color = color
+          Trend = trend }
+
+    let trend (top: float[] -> float) grad hist =
+        hist |> Option.map (fun h -> { Hist = h; Top = top; Grad = grad })
+
+    let cpuHist, memHist =
+        match l.Container with
+        | Some c -> Some(docker.CpuHistory c.Short), Some(docker.MemHistory c.Short)
+        | None when l.Pid > 0 -> Some(coll.CpuHistory l.Pid), Some(coll.MemHistory l.Pid)
+        | None -> None, None
+
+    let netHist (h: History) = if l.HasBytes then Some h else None
+
+    [ for c in columns do
+          let head = c.Head.Trim()
+
+          match c.Id with
+          | "port" -> row head (string l.Port) (exposureColor l.Exposure) None
+          | "proto" -> row head (protoName l.Proto) Theme.fg None
+          | "addr" -> row head (String.Join("  ", l.Addrs |> List.map (fun a -> fmtAddr a l.Port))) Theme.fg None
+          | "proc" ->
+              match l.Container with
+              | Some ct -> row head ct.Name Theme.docker None
+              | None -> row head l.Name Theme.fg None
+          | "pid" -> row head (if l.Pid > 0 then string l.Pid else "") Theme.fg None
+          | "user" -> row head l.User Theme.fg None
+          | "cpu" ->
+              row
+                  head
+                  (sprintf "%.1f" l.Cpu)
+                  (Theme.at Theme.procGrad (l.Cpu / 100.0))
+                  (trend (fun _ -> 100.0) Theme.procGrad cpuHist)
+          | "mem" ->
+              row
+                  head
+                  (if l.Mem > 0.0 then fmtBytes l.Mem else "")
+                  Theme.fg
+                  (trend (peak 1.0) Theme.memLineGrad memHist)
+          | "conn" -> row head (string l.Conns) (if l.Conns > 0 then Theme.title else Theme.fg) None
+          | "rx" ->
+              row
+                  head
+                  (if l.HasBytes then fmtRate l.RxRate else "")
+                  Theme.down
+                  (trend (peak 1024.0) Theme.downGrad (netHist (coll.RxHistory l.Key)))
+          | "tx" ->
+              row
+                  head
+                  (if l.HasBytes then fmtRate l.TxRate else "")
+                  Theme.up
+                  (trend (peak 1024.0) Theme.upGrad (netHist (coll.TxHistory l.Key)))
+          | "svc" -> row head l.Service Theme.fg None
+          | "where" ->
+              match l.Container with
+              | Some ct ->
+                  let proj = ct.Label "com.docker.compose.project"
+
+                  let text =
+                      if proj <> "" then
+                          sprintf "%s/%s · %s" proj (ct.Label "com.docker.compose.service") ct.Image
+                      else
+                          ct.Image
+
+                  row head text Theme.fg None
+              | None -> row head (if l.Cwd = "/" then "" else shortenHome l.Cwd) Theme.fg None
+          | _ -> ()
+
+      row "REACH" (reachText snap l) (exposureColor l.Exposure) None
+      row
+          "FAMILY"
+          (l.Fams
+           |> List.map (function
+               | "4" -> "IPv4"
+               | "6" -> "IPv6"
+               | "46" -> "IPv4 + IPv6"
+               | f -> f)
+           |> String.concat ", ")
+          Theme.fg
+          None
+      row "EXECUTABLE" l.Exe Theme.fg None
+      row "UPTIME" (if l.Uptime > 0.0 then fmtSecs l.Uptime else "") Theme.fg None
+
+      if l.Proto = Tcp then
+          match ui.Probes.TryFind l.Key with
+          | Some p -> row "PROBE" p Theme.fg None
+          | None -> row "PROBE" "press p to probe" Theme.inactive None ]
+
+let private detailRows (ui: UiState) (snap: Snapshot) (docker: DockerWatcher) (l: Listener) =
+    [ for f in facts ui snap docker l do
+          if f.Value <> "" then
+              { Key = f.Key
+                Text = f.Value
+                Color = f.Color
+                Trend = None } ]
+
+let private wrapRows (width: int) (rows: InfoRow list) =
+    [ for r in rows do
+          for i, line in List.indexed (wrapText width r.Text) do
+              if i = 0 then
+                  { r with Text = line }
+              else
+                  { r with
+                      Key = ""
+                      Text = line
+                      Trend = None } ]
+
+let private drawInfo (s: Screen) (ui: UiState) (snap: Snapshot) (coll: Collector) (docker: DockerWatcher) =
+    match ui.Selection with
+    | None -> ui.Overlay <- NoOverlay
+    | Some l ->
+        let border = brighten Theme.detailBox
+        let w = min 110 (s.Width - 4)
+        let keyW = 12
+        let vw = w - 4 - keyW
+
+        let tabs =
+            [| wrapRows vw (columnRows ui snap coll docker l)
+               wrapRows vw (detailRows ui snap docker l) |]
+
+        ui.InfoTab <- clampi 0 (tabs.Length - 1) ui.InfoTab
+        let rows = tabs[ui.InfoTab]
+        let tallest = tabs |> Array.map List.length |> Array.max
+        let x, y, w, h = overlayBox s w (tallest + 2) border
+        let x1 = x + w - 1
+        let ih = h - 2
+        ui.InfoScroll <- clampi 0 (max 0 (rows.Length - ih)) ui.InfoScroll
+
+        let titleText, titleColor =
+            match l.Container with
+            | Some c -> c.Name, Theme.docker
+            | None -> l.Name, Theme.title
+
+        borderSegs
+            s
+            y
+            (x + 1)
+            x1
+            border
+            true
+            false
+            [ seg "" titleText titleColor; seg "" (sprintf ":%d" l.Port) Theme.fg ]
+        |> ignore
+
+        borderSegs
+            s
+            y
+            (x + 1)
+            x1
+            border
+            true
+            true
+            [ for i, name in Array.indexed infoTabs ->
+                  seg "" name (if i = ui.InfoTab then Theme.hi else Theme.graphText) ]
+        |> ignore
+
+        let usedB =
+            borderSegs
+                s
+                (y + h - 1)
+                (x + 1)
+                x1
+                border
+                false
+                false
+                [ seg "[ ]" " tab" Theme.fg
+                  seg "↑↓" " row" Theme.fg
+                  seg "j k" " scroll" Theme.fg
+                  seg "p" "robe" Theme.fg
+                  seg "o" "pen" Theme.fg
+                  seg "x" " stop" Theme.fg
+                  seg "space" " close" Theme.fg ]
+
+        let footer =
+            match ui.Flash with
+            | Some f when (DateTime.Now - f.At).TotalSeconds < 5.0 ->
+                [ seg "" f.Text (if f.IsError then Theme.err else Theme.ok) ]
+            | _ when rows.Length > ih ->
+                [ seg "" (sprintf "%d-%d of %d" (ui.InfoScroll + 1) (ui.InfoScroll + ih) rows.Length) Theme.graphText ]
+            | _ -> []
+
+        borderSegs s (y + h - 1) (x + 1 + usedB) x1 border false true footer |> ignore
+
+        let vx = x + 2 + keyW
+
+        rows
+        |> List.skip ui.InfoScroll
+        |> List.truncate ih
+        |> List.iteri (fun i r ->
+            let ry = y + 1 + i
+            txt s (x + 2) ry vx r.Key Theme.graphText Attr.Plain
+            txt s vx ry (x1 - 1) r.Text r.Color Attr.Plain
+
+            r.Trend
+            |> Option.iter (fun t ->
+                let sx = vx + r.Text.Length + 2
+                let sw = min 40 (x1 - 1 - sx)
+
+                if sw >= 8 then
+                    let vals = t.Hist.Tail(sw * 2)
+                    let top = t.Top vals
+                    spark s sx ry sw (vals |> Array.map (fun v -> v / top)) t.Grad))
+
+        if ui.InfoScroll > 0 then
+            s.Set(x1, y + 1, int '▲', Theme.title, KeepBg, Attr.Plain)
+
+        if ui.InfoScroll + ih < rows.Length then
+            s.Set(x1, y + h - 2, int '▼', Theme.title, KeepBg, Attr.Plain)
 
 let private drawConfirm (s: Screen) (question: string) =
     let w = max 36 (question.Length + 8)
@@ -1134,5 +1428,11 @@ let draw (s: Screen) (ui: UiState) (snap: Snapshot) (coll: Collector) (docker: D
 
         match ui.Overlay with
         | Help -> drawHelp s coll.IntervalMs
-        | Confirm(q, _) -> drawConfirm s q
+        | Info -> drawInfo s ui snap coll docker
+        | Confirm(q, _) ->
+            match ui.Behind with
+            | Info -> drawInfo s ui snap coll docker
+            | _ -> ()
+
+            drawConfirm s q
         | NoOverlay -> ()

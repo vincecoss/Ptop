@@ -311,6 +311,41 @@ let argsBatch (pids: int list) : Task<Map<int, string>> =
     else
         Task.FromResult(pids |> List.map (fun p -> p, linuxArgs p) |> Map.ofList)
 
+/// Every process this user can see, with its command line.
+let allArgs () : Task<(int * string) list> =
+    if isMac then
+        task {
+            let! r = Exec.run 3000 "/bin/ps" [ "-axww"; "-o"; "pid=,args=" ]
+
+            match r with
+            | None -> return []
+            | Some r ->
+                return
+                    [ for line in r.Out.Split '\n' do
+                          let l = line.TrimStart()
+
+                          match l.IndexOf ' ' with
+                          | -1 -> ()
+                          | i ->
+                              match tryInt (l.Substring(0, i)) with
+                              | Some pid -> yield pid, l.Substring(i + 1).Trim()
+                              | None -> () ]
+        }
+    else
+        Task.FromResult(
+            try
+                [ for d in Directory.EnumerateDirectories "/proc" do
+                      match tryInt (Path.GetFileName d) with
+                      | Some pid ->
+                          let a = linuxArgs pid
+
+                          if a <> "" then
+                              yield pid, a
+                      | None -> () ]
+            with _ ->
+                []
+        )
+
 let cwdBatch (pids: int list) : Task<Map<int, string>> =
     if pids.IsEmpty then
         Task.FromResult Map.empty

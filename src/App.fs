@@ -12,6 +12,7 @@ open Ptop.Terminal
 open Ptop.Sockets
 open Ptop.Collector
 open Ptop.Docker
+open Ptop.Tunnels
 open Ptop.Logs
 open Ptop.State
 
@@ -24,6 +25,7 @@ type Ctx =
     { Ui: UiState
       Coll: Collector
       Docker: DockerWatcher
+      Tunnels: TunnelWatcher
       Events: BlockingCollection<Ev> }
 
 let private post (ctx: Ctx) ev =
@@ -365,30 +367,27 @@ let private stop (ctx: Ctx) (force: bool) =
         | Some c, Some docker ->
             let verb = if force then "kill" else "stop"
 
-            ctx.Ui.Overlay <-
-                Confirm(
-                    sprintf "docker %s %s ?" verb c.Name,
-                    (fun () -> runAction ctx (sprintf "docker %s %s" verb c.Name) docker [ verb; c.Id ])
-                )
+            ctx.Ui.Ask(
+                sprintf "docker %s %s ?" verb c.Name,
+                (fun () -> runAction ctx (sprintf "docker %s %s" verb c.Name) docker [ verb; c.Id ])
+            )
         | _ when l.Pid > 0 ->
             let signal = if force then "KILL" else "TERM"
             let kill = Exec.which "kill" |> Option.defaultValue "/bin/kill"
 
-            ctx.Ui.Overlay <-
-                Confirm(
-                    sprintf "Send SIG%s to %s (pid %d)?" signal l.Name l.Pid,
-                    (fun () -> runAction ctx (sprintf "kill -%s %d" signal l.Pid) kill [ "-" + signal; string l.Pid ])
-                )
+            ctx.Ui.Ask(
+                sprintf "Send SIG%s to %s (pid %d)?" signal l.Name l.Pid,
+                (fun () -> runAction ctx (sprintf "kill -%s %d" signal l.Pid) kill [ "-" + signal; string l.Pid ])
+            )
         | _ -> ctx.Ui.Say("No process to signal for this port.", true)
 
 let private restart (ctx: Ctx) =
     match ctx.Ui.Selection, ctx.Docker.Bin with
     | Some { Container = Some c }, Some docker ->
-        ctx.Ui.Overlay <-
-            Confirm(
-                sprintf "docker restart %s ?" c.Name,
-                (fun () -> runAction ctx (sprintf "docker restart %s" c.Name) docker [ "restart"; c.Id ])
-            )
+        ctx.Ui.Ask(
+            sprintf "docker restart %s ?" c.Name,
+            (fun () -> runAction ctx (sprintf "docker restart %s" c.Name) docker [ "restart"; c.Id ])
+        )
     | _ -> ctx.Ui.Say("R restarts docker containers only.", true)
 
 let private openBrowser (ctx: Ctx) =
@@ -400,8 +399,8 @@ let private openBrowser (ctx: Ctx) =
             || (ctx.Ui.Probes.TryFind l.Key |> Option.exists (fun p -> p.StartsWith "TLS"))
 
         let host =
-            match l.Exposure, l.Addrs with
-            | Lan, a :: _ when not (a.Contains ':') -> a
+            match l.Addrs with
+            | a :: _ when not (isWild a || isLoop a || a.Contains ':') -> a
             | _ -> "localhost"
 
         let url = sprintf "%s://%s:%d" (if tls then "https" else "http") host l.Port
@@ -443,7 +442,8 @@ let private handleKey (ctx: Ctx) (k: ConsoleKeyInfo) : bool =
     else
         match ui.Overlay with
         | Confirm(_, action) ->
-            ui.Overlay <- NoOverlay
+            ui.Overlay <- ui.Behind
+            ui.Behind <- NoOverlay
 
             if k.KeyChar = 'y' || k.KeyChar = 'Y' then
                 action ()
@@ -451,6 +451,38 @@ let private handleKey (ctx: Ctx) (k: ConsoleKeyInfo) : bool =
             true
         | Help ->
             ui.Overlay <- NoOverlay
+            true
+        | Info ->
+            let page = max 1 (Console.WindowHeight - 4)
+
+            match k.Key, k.KeyChar with
+            | ConsoleKey.UpArrow, _ ->
+                moveTo ui (ui.Selected - 1)
+                ui.InfoScroll <- 0
+            | ConsoleKey.DownArrow, _ ->
+                moveTo ui (ui.Selected + 1)
+                ui.InfoScroll <- 0
+            | _, 'k' -> ui.InfoScroll <- max 0 (ui.InfoScroll - 1)
+            | _, 'j' -> ui.InfoScroll <- ui.InfoScroll + 1
+            | ConsoleKey.PageUp, _ -> ui.InfoScroll <- max 0 (ui.InfoScroll - page)
+            | ConsoleKey.PageDown, _ -> ui.InfoScroll <- ui.InfoScroll + page
+            | _, '[' ->
+                ui.InfoTab <- max 0 (ui.InfoTab - 1)
+                ui.InfoScroll <- 0
+            | _, ']' ->
+                ui.InfoTab <- ui.InfoTab + 1
+                ui.InfoScroll <- 0
+            | _, 'p' -> probe ctx
+            | _, 'o' -> openBrowser ctx
+            | _, 'x' -> stop ctx false
+            | _, 'X' -> stop ctx true
+            | _, 'R' -> restart ctx
+            | ConsoleKey.Escape, _
+            | ConsoleKey.Enter, _
+            | ConsoleKey.Spacebar, _
+            | _, 'q' -> ui.Overlay <- NoOverlay
+            | _ -> ()
+
             true
         | NoOverlay when ui.Editing ->
             match k.Key with
@@ -526,6 +558,11 @@ let private handleKey (ctx: Ctx) (k: ConsoleKeyInfo) : bool =
             | _, 'l' ->
                 ui.ZoomLogs <- not ui.ZoomLogs
                 true
+            | ConsoleKey.Spacebar, _ when ui.Selection.IsSome ->
+                ui.Overlay <- Info
+                ui.InfoScroll <- 0
+                ui.InfoTab <- 0
+                true
             | _, '/' ->
                 ui.Editing <- true
                 true
@@ -588,18 +625,21 @@ let private handleKey (ctx: Ctx) (k: ConsoleKeyInfo) : bool =
 
 let private newCtx (intervalMs: int) =
     let docker = new DockerWatcher()
-    let coll = Collector(docker)
+    let tunnels = new TunnelWatcher()
+    let coll = Collector(docker, tunnels)
     coll.IntervalMs <- intervalMs
 
     { Ui = UiState()
       Coll = coll
       Docker = docker
+      Tunnels = tunnels
       Events = new BlockingCollection<Ev>() }
 
 let private shutdown (ctx: Ctx) (cts: CancellationTokenSource) =
     cts.Cancel()
     ctx.Ui.Logs |> Option.iter (fun s -> (s :> IDisposable).Dispose())
     (ctx.Docker :> IDisposable).Dispose()
+    (ctx.Tunnels :> IDisposable).Dispose()
 
 let run (intervalMs: int) =
     let ctx = newCtx intervalMs
@@ -607,6 +647,7 @@ let run (intervalMs: int) =
     use cts = new CancellationTokenSource()
     ctx.Coll.Updated.Add(fun () -> post ctx DataEv)
     ctx.Docker.Start cts.Token
+    ctx.Tunnels.Start cts.Token
     ctx.Coll.Start cts.Token
 
     let onSignal =
@@ -711,11 +752,12 @@ let run (intervalMs: int) =
         Tty.leave ()
 
 /// Collects for a few seconds and prints a single frame: for scripts, screenshots and smoke tests.
-let once (intervalMs: int) (width: int) (height: int) (ansi: bool) (select: int option) =
+let once (intervalMs: int) (width: int) (height: int) (ansi: bool) (select: int option) (info: bool) =
     let ctx = newCtx intervalMs
     let ui = ctx.Ui
     use cts = new CancellationTokenSource()
     ctx.Docker.Start cts.Token
+    ctx.Tunnels.Start cts.Token
     Thread.Sleep 1500
     ctx.Coll.Tick().Wait()
     Thread.Sleep 1000
@@ -739,6 +781,10 @@ let once (intervalMs: int) (width: int) (height: int) (ansi: bool) (select: int 
     ctx.Coll.Tick().Wait()
     ui.Visible <- computeVisible ui ctx.Coll.Snapshot
     syncSelection ui
+
+    if info && ui.Selection.IsSome then
+        ui.Overlay <- Info
+
     let screen = Screen(true)
     screen.Resize(width, height)
     View.draw screen ui ctx.Coll.Snapshot ctx.Coll ctx.Docker

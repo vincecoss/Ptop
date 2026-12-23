@@ -10,11 +10,14 @@ open Ptop.Util
 open Ptop.Sockets
 open Ptop.Processes
 open Ptop.Docker
+open Ptop.Tunnels
 
+/// Who can reach a port: this machine only; its networks, past the firewall or a tailnet's access rules;
+/// or anyone with a route to it: the internet through a tunnel or a public address, or a network with the firewall off.
 type Exposure =
-    | Public
     | Local
-    | Lan
+    | Network
+    | Open
 
 type Listener =
     { Key: string
@@ -41,6 +44,7 @@ type Listener =
       Mem: float
       Uptime: float
       Service: string
+      Tunnels: Tunnel list
       Exposure: Exposure }
 
 type Snapshot =
@@ -48,6 +52,9 @@ type Snapshot =
         Listeners: Listener list
         Procs: Map<int, PInfo>
         ProcNet: Map<int, NetUse>
+        Tunnels: Tunnel list
+        PublicAddrs: Set<string>
+        Firewall: bool option
         /// False where the platform gives no per-socket byte counters (Linux).
         SocketBytes: bool
         Error: string option
@@ -58,6 +65,9 @@ type Snapshot =
         { Listeners = []
           Procs = Map.empty
           ProcNet = Map.empty
+          Tunnels = []
+          PublicAddrs = Set.empty
+          Firewall = None
           SocketBytes = false
           Error = None
           At = DateTime.MinValue }
@@ -152,20 +162,33 @@ let serviceGuess (port: int) (name: string) =
         | true, v -> v
         | _ -> ""
 
-let private isWild (a: string) =
+let isWild (a: string) =
     a = "*" || a = "0.0.0.0" || a = "::" || a = "[::]" || a = ""
 
-let private isLoop (a: string) =
+let isLoop (a: string) =
     a.StartsWith "127."
     || a = "::1"
     || a = "[::1]"
     || a = "localhost"
     || a.StartsWith "::ffff:127."
 
-let exposureOf (addrs: string list) =
-    if addrs |> List.exists isWild then Public
-    elif addrs |> List.forall isLoop then Local
-    else Lan
+let onPublicAddr (publicAddrs: Set<string>) (addrs: string list) =
+    not publicAddrs.IsEmpty && addrs |> List.exists isWild
+    || addrs |> List.exists publicAddrs.Contains
+
+let exposureOf (publicAddrs: Set<string>) (firewall: bool option) (tunnels: Tunnel list) (addrs: string list) =
+    let unguarded = firewall = Some false && addrs |> List.exists (isLoop >> not)
+
+    if
+        onPublicAddr publicAddrs addrs
+        || unguarded
+        || tunnels |> List.exists (fun t -> t.Internet)
+    then
+        Open
+    elif addrs |> List.forall isLoop && tunnels.IsEmpty then
+        Local
+    else
+        Network
 
 // Some processes rewrite their title ("puma 6.4 (tcp://localhost:3001)"): keep its first word.
 let private displayName (comm: string) (fallback: string) =
@@ -180,7 +203,7 @@ let private displayName (comm: string) (fallback: string) =
         comm
 
 /// Samples sockets, processes and containers on a fixed interval and publishes immutable snapshots.
-type Collector(docker: DockerWatcher) =
+type Collector(docker: DockerWatcher, tunnels: TunnelWatcher) =
     let cpuHist = ConcurrentDictionary<int, History>()
     let memHist = ConcurrentDictionary<int, History>()
     let rxHist = ConcurrentDictionary<string, History>()
@@ -240,6 +263,24 @@ type Collector(docker: DockerWatcher) =
                 | Udp -> s.RPort = 0
 
             let listening = socks |> List.filter isListening
+
+            tunnels.Listening <-
+                listening
+                |> List.filter (fun s -> s.Proto = Tcp && s.Pid > 0)
+                |> List.groupBy (fun s -> s.Pid)
+                |> List.map (fun (pid, ss) -> pid, ss |> List.map (fun s -> s.LPort) |> List.distinct)
+                |> Map.ofList
+
+            let tunnelList = tunnels.Tunnels
+            let publicAddrs = tunnels.PublicAddrs
+            let firewall = tunnels.Firewall
+
+            let tunnelsTo proto port =
+                if proto = Tcp then
+                    tunnelList |> List.filter (fun t -> t.Port = port)
+                else
+                    []
+
             let groups = listening |> List.groupBy (fun s -> s.Proto, s.LPort, s.Pid)
 
             let accepted =
@@ -449,7 +490,8 @@ type Collector(docker: DockerWatcher) =
                               | _ -> 0.0
                             Uptime = pinfo |> Option.map (fun p -> p.ElapsedSec) |> Option.defaultValue 0.0
                             Service = serviceGuess port name
-                            Exposure = exposureOf addrs } ]
+                            Tunnels = tunnelsTo proto port
+                            Exposure = exposureOf publicAddrs firewall (tunnelsTo proto port) addrs } ]
 
             // Published ports with no visible socket (iptables-only forwarding, or a forwarder owned by root).
             let orphans =
@@ -483,13 +525,17 @@ type Collector(docker: DockerWatcher) =
                                 Mem = stats |> Option.map (fun s -> s.MemUsed) |> Option.defaultValue 0.0
                                 Uptime = 0.0
                                 Service = serviceGuess pm.CPort c.Name
-                                Exposure = exposureOf addrs } ]
+                                Tunnels = tunnelsTo proto port
+                                Exposure = exposureOf publicAddrs firewall (tunnelsTo proto port) addrs } ]
 
             ticks <- ticks + 1
 
             snapshot <-
                 { Listeners = fromSockets @ orphans
                   ProcNet = procNet
+                  Tunnels = tunnelList
+                  PublicAddrs = publicAddrs
+                  Firewall = firewall
                   SocketBytes = socketBytes
                   Procs = procs
                   Error = sockErr
