@@ -1,7 +1,7 @@
-module LazyPort.Theme
+module Ptop.Theme
 
 open System
-open LazyPort.Terminal
+open Ptop.Terminal
 
 /// 101 colors interpolated across `stops`, indexed by percentage.
 let gradient (stops: string list) : int[] =

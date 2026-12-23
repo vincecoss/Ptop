@@ -1,4 +1,4 @@
-# lazyport
+# Ptop
 
 A btop-style terminal UI that shows which process listens on which port, with its output, CPU, memory and traffic.
 
@@ -17,7 +17,7 @@ A btop-style terminal UI that shows which process listens on which port, with it
 ## Goal
 
 A development machine runs many servers at once: dev servers, databases in Docker, Homebrew services, and processes you forgot about.
-When a port is busy or a request goes to the wrong place, lazyport answers these questions on one screen:
+When a port is busy or a request goes to the wrong place, Ptop answers these questions on one screen:
 
 - **Who listens:** the process or Docker container behind each port.
 - **Where it runs:** its folder, its container, or the terminal that started it.
@@ -44,7 +44,7 @@ Options: `-i MS` sets the refresh interval (default 1000). `--once`, `--size WxH
 ## What it shows
 
 - **Top row**: CPU, memory and network graphs of the selected port's process or container.
-  - Process traffic adds up all its TCP sockets (UDP too with `u`), counted since lazyport started.
+  - Process traffic adds up all its TCP sockets (UDP too with `u`), counted since Ptop started.
   - Container traffic comes from the Docker Engine API, so it covers every network of the container.
 - **Ports**: every listening TCP socket (UDP with `u`). Each row has the port, bind address, process or container, PID, CPU, memory, established connections, bytes per second through the port, the service the port usually carries, and the folder the process runs in.
   - The dot color is the exposure: yellow for all interfaces, green for loopback only, blue for one interface.
@@ -55,7 +55,7 @@ Options: `-i MS` sets the refresh interval (default 1000). `--once`, `--size WxH
 
 ## Logs
 
-lazyport finds the output of the selected process by itself. It tries these sources in order and uses the first that applies.
+Ptop finds the output of the selected process by itself. It tries these sources in order and uses the first that applies.
 
 | Source | When it applies | What you get |
 | --- | --- | --- |
@@ -68,7 +68,7 @@ lazyport finds the output of the selected process by itself. It tries these sour
 
 Examples of log files: Homebrew services (`brew services`), launchd jobs with `StandardOutPath`, and `cmd > app.log &`.
 
-What lazyport cannot read:
+What Ptop cannot read:
 
 - **Another terminal window.** Output printed to a Terminal, iTerm or Ghostty tab outside tmux and Herdr cannot be read by other processes.
   - Start the process inside tmux or a Herdr terminal instead.
@@ -109,7 +109,7 @@ The pane keeps the last 5000 lines. Use `f` to follow, `w` to wrap, `c` to clear
 | Containers | `docker ps`, `docker stats`, `docker inspect` | same |
 | Container traffic | Docker Engine API on the context's Unix socket | same |
 
-On Linux, the process behind a socket owned by another user stays hidden unless lazyport runs with `sudo`.
+On Linux, the process behind a socket owned by another user stays hidden unless Ptop runs with `sudo`.
 
 ## Development
 

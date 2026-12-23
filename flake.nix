@@ -1,5 +1,5 @@
 {
-  description = "lazyport: a btop-style TUI showing which process listens on which port";
+  description = "ptop: a btop-style TUI showing which process listens on which port";
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
 
@@ -20,29 +20,29 @@
             DOTNET_NOLOGO = "1";
             DOTNET_SKIP_FIRST_TIME_EXPERIENCE = "1";
             shellHook = ''
-              echo "lazyport dev shell · dotnet $(dotnet --version) · run: dotnet run --project src"
+              echo "ptop dev shell · dotnet $(dotnet --version) · run: dotnet run --project src"
             '';
           };
         });
 
       packages = forAllSystems (pkgs: {
         default = pkgs.buildDotnetModule {
-          pname = "lazyport";
+          pname = "ptop";
           version = "0.1.0";
           src = ./src;
-          projectFile = "lazyport.fsproj";
+          projectFile = "ptop.fsproj";
           nugetDeps = ./deps.json;
           dotnet-sdk = sdkFor pkgs;
           dotnet-runtime = pkgs.dotnetCorePackages.runtime_10_0;
-          executables = [ "lazyport" ];
-          meta.mainProgram = "lazyport";
+          executables = [ "ptop" ];
+          meta.mainProgram = "ptop";
         };
       });
 
       apps = forAllSystems (pkgs: {
         default = {
           type = "app";
-          program = "${self.packages.${pkgs.stdenv.hostPlatform.system}.default}/bin/lazyport";
+          program = "${self.packages.${pkgs.stdenv.hostPlatform.system}.default}/bin/ptop";
         };
       });
     };

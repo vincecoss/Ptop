@@ -1,4 +1,4 @@
-module LazyPort.Docker
+module Ptop.Docker
 
 open System
 open System.Collections.Concurrent
@@ -8,8 +8,8 @@ open System.Text.Json
 open System.Text.RegularExpressions
 open System.Threading
 open System.Threading.Tasks
-open LazyPort.Util
-open LazyPort.Sockets
+open Ptop.Util
+open Ptop.Sockets
 
 type PortMap =
     { HostIp: string

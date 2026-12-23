@@ -1,4 +1,4 @@
-module LazyPort.Terminal
+module Ptop.Terminal
 
 open System
 open System.Text

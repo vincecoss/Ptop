@@ -1,9 +1,9 @@
-module LazyPort.Widgets
+module Ptop.Widgets
 
 open System
 open System.Text
-open LazyPort.Util
-open LazyPort.Terminal
+open Ptop.Util
+open Ptop.Terminal
 
 let trunc (n: int) (s: string) =
     if n <= 0 then ""

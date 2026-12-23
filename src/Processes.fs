@@ -1,10 +1,10 @@
-module LazyPort.Processes
+module Ptop.Processes
 
 open System
 open System.Collections.Generic
 open System.IO
 open System.Threading.Tasks
-open LazyPort.Util
+open Ptop.Util
 
 type PInfo =
     { Pid: int

@@ -1,4 +1,4 @@
-module LazyPort.Collector
+module Ptop.Collector
 
 open System
 open System.Collections.Concurrent
@@ -6,10 +6,10 @@ open System.Collections.Generic
 open System.IO
 open System.Threading
 open System.Threading.Tasks
-open LazyPort.Util
-open LazyPort.Sockets
-open LazyPort.Processes
-open LazyPort.Docker
+open Ptop.Util
+open Ptop.Sockets
+open Ptop.Processes
+open Ptop.Docker
 
 type Exposure =
     | Public

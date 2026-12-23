@@ -1,4 +1,4 @@
-module LazyPort.Probe
+module Ptop.Probe
 
 open System
 open System.Diagnostics
@@ -53,7 +53,7 @@ let run (port: int) (addrs: string list) : Task<string> =
                 let req =
                     Encoding.ASCII.GetBytes(
                         sprintf
-                            "HEAD / HTTP/1.1\r\nHost: localhost:%d\r\nUser-Agent: lazyport\r\nConnection: close\r\n\r\n"
+                            "HEAD / HTTP/1.1\r\nHost: localhost:%d\r\nUser-Agent: ptop\r\nConnection: close\r\n\r\n"
                             port
                     )
 

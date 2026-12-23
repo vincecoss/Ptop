@@ -1,12 +1,12 @@
-module LazyPort.Program
+module Ptop.Program
 
 open System
-open LazyPort.Terminal
+open Ptop.Terminal
 
 let private usage =
-    """lazyport: which process listens on which port, with its output, CPU, memory and traffic.
+    """ptop: which process listens on which port, with its output, CPU, memory and traffic.
 
-usage: lazyport [options]
+usage: ptop [options]
 
   -i, --interval MS   refresh interval in milliseconds (default 1000)
       --once          collect for a few seconds, print one frame to stdout, exit
@@ -44,7 +44,7 @@ let main argv =
             exitCode <- Some 0
         | "-v"
         | "--version" ->
-            printfn "lazyport 0.1.0"
+            printfn "ptop 0.1.0"
             exitCode <- Some 0
         | "-i"
         | "--interval" ->
@@ -64,7 +64,7 @@ let main argv =
             | None -> exitCode <- Some 2
         | "--plain" -> plain <- true
         | other ->
-            eprintfn "lazyport: unknown option %s (see --help)" other
+            eprintfn "ptop: unknown option %s (see --help)" other
             exitCode <- Some 2
 
         i <- i + 1
@@ -72,13 +72,13 @@ let main argv =
     match exitCode with
     | Some code -> code
     | None when not (Util.isMac || Util.isLinux) ->
-        eprintfn "lazyport runs on macOS and Linux."
+        eprintfn "Ptop runs on macOS and Linux."
         1
     | None when once ->
         App.once interval width height (not plain) select
         0
     | None when Console.IsInputRedirected || Console.IsOutputRedirected ->
-        eprintfn "lazyport needs an interactive terminal (or use --once)."
+        eprintfn "Ptop needs an interactive terminal (or use --once)."
         1
     | None ->
         try
@@ -86,5 +86,5 @@ let main argv =
             0
         with ex ->
             Tty.leave ()
-            eprintfn "lazyport crashed: %O" ex
+            eprintfn "Ptop crashed: %O" ex
             1

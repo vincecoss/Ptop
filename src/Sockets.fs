@@ -1,11 +1,11 @@
-module LazyPort.Sockets
+module Ptop.Sockets
 
 open System
 open System.Collections.Generic
 open System.IO
 open System.Net
 open System.Threading.Tasks
-open LazyPort.Util
+open Ptop.Util
 
 type Proto =
     | Tcp

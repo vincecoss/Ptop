@@ -1,8 +1,8 @@
-module LazyPort.State
+module Ptop.State
 
 open System
-open LazyPort.Sockets
-open LazyPort.Collector
+open Ptop.Sockets
+open Ptop.Collector
 
 type SortKey =
     | ByPort

@@ -1,4 +1,4 @@
-module LazyPort.App
+module Ptop.App
 
 open System
 open System.Collections.Concurrent
@@ -7,13 +7,13 @@ open System.Runtime.InteropServices
 open System.Text.Json
 open System.Threading
 open System.Threading.Tasks
-open LazyPort.Util
-open LazyPort.Terminal
-open LazyPort.Sockets
-open LazyPort.Collector
-open LazyPort.Docker
-open LazyPort.Logs
-open LazyPort.State
+open Ptop.Util
+open Ptop.Terminal
+open Ptop.Sockets
+open Ptop.Collector
+open Ptop.Docker
+open Ptop.Logs
+open Ptop.State
 
 type Ev =
     | KeyEv of ConsoleKeyInfo
@@ -230,7 +230,7 @@ let private startLogs (ctx: Ctx) (l: Listener) : LogSession =
                 | None -> note "docker CLI not found"
             | None when l.Pid <= 0 ->
                 note "The owner of this socket is not visible to your user."
-                note "Run lazyport with sudo to see its process and its logs."
+                note "Run ptop with sudo to see its process and its logs."
             | None ->
                 let! ex = Processes.extras l.Pid
 
@@ -297,7 +297,7 @@ let private startLogs (ctx: Ctx) (l: Listener) : LogSession =
                                 sprintf "It prints into the terminal on %s, which other processes cannot read." t.Name
                             )
 
-                            note "Start it inside tmux or a Herdr terminal and lazyport mirrors it here."
+                            note "Start it inside tmux or a Herdr terminal and Ptop mirrors it here."
                         | None -> ()
 
                         do! systemLog session l.Pid

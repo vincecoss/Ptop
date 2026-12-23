@@ -1,4 +1,4 @@
-module LazyPort.Logs
+module Ptop.Logs
 
 open System
 open System.IO

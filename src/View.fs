@@ -1,14 +1,14 @@
-module LazyPort.View
+module Ptop.View
 
 open System
-open LazyPort.Util
-open LazyPort.Terminal
-open LazyPort.Widgets
-open LazyPort.Sockets
-open LazyPort.Collector
-open LazyPort.Docker
-open LazyPort.Logs
-open LazyPort.State
+open Ptop.Util
+open Ptop.Terminal
+open Ptop.Widgets
+open Ptop.Sockets
+open Ptop.Collector
+open Ptop.Docker
+open Ptop.Logs
+open Ptop.State
 
 let private txt (s: Screen) x y maxX (str: string) color attr =
     s.Text(x, y, maxX, str, color, KeepBg, attr) |> ignore
@@ -57,7 +57,7 @@ let private drawCpu (s: Screen) x y w h (ui: UiState) (snap: Snapshot) (coll: Co
             Theme.cpuBox
             true
             false
-            ([ seg "" "lazyport" Theme.title; seg "" "cpu" Theme.title ] @ subjectSegs ui)
+            ([ seg "" "ptop" Theme.title; seg "" "cpu" Theme.title ] @ subjectSegs ui)
 
     borderSegs s y (x + 1 + used) x1 Theme.cpuBox true true [ seg "" (DateTime.Now.ToString "HH:mm:ss") Theme.title ]
     |> ignore
@@ -1100,7 +1100,7 @@ let draw (s: Screen) (ui: UiState) (snap: Snapshot) (coll: Collector) (docker: D
     let W, H = s.Width, s.Height
 
     if W < 60 || H < 14 then
-        txt s 0 0 W (sprintf "lazyport needs at least 60×14 (now %d×%d)" W H) Theme.fg Attr.Plain
+        txt s 0 0 W (sprintf "Ptop needs at least 60×14 (now %d×%d)" W H) Theme.fg Attr.Plain
     else
         let topH =
             if ui.ZoomLogs then 0
